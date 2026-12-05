@@ -19,6 +19,12 @@ export type ModuleMeta = {
   actionTargets: Record<string, string>
   hold?: { action: string; source: string; match_field: string; source_status: string; message: string } | null
   metrics: string[]
+  /** 列表是否提供「检查时点」按期筛查 */
+  asOfFilter?: boolean
+  /** 列表追加展示的服务端计算列 */
+  extraColumns?: string[]
+  /** 需要补录参数的动作：动作名 → 参数字段 */
+  actionParams?: Record<string, string[]>
 }
 
 export type PageResult = {
@@ -31,6 +37,7 @@ export type PageResult = {
 export type ActionResult = {
   ok: boolean
   message: string
+  entry?: EntryRow
 }
 
 export type OverviewResult = {

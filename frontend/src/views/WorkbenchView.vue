@@ -33,6 +33,10 @@
         <span>{{ field }}</span>
         <input v-model="filters[field]" :data-testid="`filter-${field}`" :placeholder="`按${field}检索`" />
       </label>
+      <label v-if="meta.asOfFilter" class="filter-item">
+        <span>检查时点</span>
+        <input v-model="asOf" data-testid="filter-检查时点" type="date" />
+      </label>
       <button class="btn" data-testid="query" type="submit">查询</button>
       <button class="btn ghost" data-testid="reset" type="button" @click="resetFilters">重置条件</button>
     </form>
@@ -40,14 +44,14 @@
     <div class="table-scroll"><table class="data-table">
       <thead>
         <tr>
-          <th v-for="column in meta.fields" :key="column">{{ column }}</th>
+          <th v-for="column in columns" :key="column">{{ column }}</th>
           <th>当前状态</th>
           <th>可执行动作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
+          <td v-for="column in columns" :key="column">{{ row[column] ?? '—' }}</td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
@@ -63,12 +67,28 @@
           </td>
         </tr>
         <tr v-if="!rows.length">
-          <td :colspan="meta.fields.length + 2" class="empty-state">
+          <td :colspan="columns.length + 2" class="empty-state">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
           </td>
         </tr>
       </tbody>
     </table></div>
+
+    <div v-if="actionModal" class="modal-backdrop" data-testid="action-modal">
+      <form class="modal" @submit.prevent="submitActionParams">
+        <h3>{{ actionModal.action }}</h3>
+        <label v-for="field in actionParamFields" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input v-model="actionValues[field]" :data-testid="`param-${field}`" />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="actionModal = null">取消</button>
+          <button class="btn primary" data-testid="submit-action" type="submit" :disabled="acting">
+            {{ acting ? '提交中…' : `确认${actionModal.action}` }}
+          </button>
+        </div>
+      </form>
+    </div>
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
@@ -112,9 +132,17 @@ const total = ref(0)
 const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
+const asOf = ref('')
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const actionModal = ref<{ action: string; row: EntryRow } | null>(null)
+const actionValues = ref<Record<string, string>>({})
+const acting = ref(false)
+const columns = computed(() => [...meta.fields, ...(meta.extraColumns ?? [])])
+const actionParamFields = computed(() =>
+  actionModal.value ? (meta.actionParams?.[actionModal.value.action] ?? []) : [],
+)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -132,6 +160,7 @@ const statusSummary = computed(() =>
 
 function resetFilters() {
   filters.value = {}
+  asOf.value = ''
   void reload()
 }
 
@@ -167,12 +196,33 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  const params = meta.actionParams?.[action]
+  if (params?.length) {
+    actionValues.value = Object.fromEntries(params.map((field) => [field, '']))
+    actionModal.value = { action, row }
+    return
+  }
+  await submitAction(action, row, {})
+}
+
+async function submitActionParams() {
+  if (!actionModal.value) return
+  const { action, row } = actionModal.value
+  await submitAction(action, row, { ...actionValues.value })
+}
+
+async function submitAction(action: string, row: EntryRow, values: Record<string, string>) {
+  acting.value = true
+  errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, Number(row.id), action, values)
     if (!result.ok) throw new Error(result.message)
+    actionModal.value = null
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  } finally {
+    acting.value = false
   }
 }
 
@@ -181,7 +231,9 @@ async function reload() {
   const current = ++requestNumber
   errorMessage.value = ''
   try {
-    const payload = await listEntries(meta.key, filters.value)
+    const query = { ...filters.value }
+    if (meta.asOfFilter && asOf.value) query['检查时点'] = asOf.value
+    const payload = await listEntries(meta.key, query)
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total

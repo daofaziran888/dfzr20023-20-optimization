@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.services import cert_validity
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -19,6 +20,15 @@ def require_service(module: str):
     if service is None:
         raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
     return service
+
+
+def as_of_param(request: Request) -> str | None:
+    """检查时点：按期筛查共用的时点参数，支持「检查时点」或 as_of。"""
+    as_of = (request.query_params.get("检查时点")
+             or request.query_params.get("as_of") or "").strip()
+    if as_of and cert_validity.parse_date(as_of) is None:
+        raise HTTPException(status_code=400, detail="检查时点格式应为YYYY-MM-DD")
+    return as_of or None
 
 
 @router.get("/{module}", response_model=PageResult[dict])
@@ -37,7 +47,8 @@ def list_entries(
         if key in service.LIST_FIELDS and value.strip()
     }
     items, total = service.list_entries(
-        filters=filters, keyword=keyword, status=status, page=page, size=size)
+        filters=filters, keyword=keyword, status=status, page=page, size=size,
+        as_of=as_of_param(request))
     return PageResult(items=items, total=total, page=page, size=size)
 
 
@@ -55,7 +66,8 @@ def export_entries(
         if key in service.LIST_FIELDS and value.strip()
     }
     items, _ = service.list_entries(
-        filters=filters, keyword=keyword, status=status, page=1, size=1_000_000)
+        filters=filters, keyword=keyword, status=status, page=1, size=1_000_000,
+        as_of=as_of_param(request))
     output = io.StringIO()
     output.write("\ufeff")
     writer = csv.writer(output, lineterminator="\n")
@@ -94,5 +106,5 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action(entry_id, payload.action.strip(), values=payload.values)
     return ActionResult(ok=entry is not None, message=message, entry=entry)
